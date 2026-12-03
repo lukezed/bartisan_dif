@@ -15,15 +15,17 @@ execute:
 ```{r setup}
 #| echo: false
 library(ggplot2)
+library(bayesplot)
 library(patchwork)
+
+theme_set(bayesplot::theme_default())
 
 rds_path <- function(f) if (file.exists(f)) f else file.path("_dev", f)
 c1  <- readRDS(rds_path("case1-verbagg-mid-final.rds"))
 it1 <- readRDS(rds_path("verbagg-iter1-cache.rds"))
 vp  <- readRDS(rds_path("case1-verbagg-print.rds"))
 vm  <- readRDS(rds_path("case1-verbagg-micro.rds"))
-
-pal <- c("bartisan" = "#1B6CA8", "brms" = "#1B9E77", "glmer" = "#7570B3")
+vb  <- readRDS(rds_path("case1-brms-micro.rds"))
 ```
 
 ## 1. Why DIF Matters, and the Problem with Hand-Coding It
@@ -135,7 +137,7 @@ knitr::kable(vp$raw_coef_head, digits = 3, row.names = FALSE)
 
 ### Micro Probability-Scale View (Bürkner, 2021, Fig. 7 Analogue)
 
-Bürkner (2021, Figure 7) visualizes expected endorsement probabilities $P(y = 1)$ via `brms::conditional_effects()` across respondent `Anger` and `mode x Gender`. In `bartisan`, the analogous probability-scale view comes directly from `partial_dependence()` over `Anger_z` and `male`, together with counterfactual response-scale predictions via `predict(..., type = "response", draws = TRUE)`:
+Bürkner (2021, Figure 7) visualizes expected endorsement probabilities $P(y = 1)$ via `brms::conditional_effects()` across respondent `Anger` and `mode x Gender`. Placing `bartisan` directly alongside `brms` on the same marginal probability scale (via `partial_dependence()` and `predict(..., type = "response", draws = TRUE)`) contrasts the near-linear parametric curve with `bartisan`'s nonparametric curve while showing the `mode x btype x Gender` crossover:
 
 ```{r}
 #| eval: false
@@ -147,47 +149,38 @@ p1 <- predict(fit_va, newdata = transform(va, male = 1), type = "response", draw
 
 ```{r plot-micro-prob}
 #| echo: false
-#| fig-width: 8.2
-#| fig-height: 3.8
-gen_pal <- c("Female" = "#A25050", "Male" = "#1B6CA8")
-ang_rug <- unique(VerbAgg[, c("id", "Anger")])
+#| fig-width: 7.5
+#| fig-height: 6.2
+model_levels <- c("brms (near-linear)", "bartisan (nonlinear)")
 
-p_ang <- ggplot(vm$pd_anger_gender,
+df_ang <- rbind(
+  transform(vb$pd_anger_gender, model = "brms (near-linear)"),
+  transform(vm$pd_anger_gender, model = "bartisan (nonlinear)")
+)
+df_ang$model <- factor(df_ang$model, levels = model_levels)
+
+p_ang <- ggplot(df_ang,
                 aes(x = Anger, y = estimate, ymin = lower, ymax = upper,
                     color = Gender, fill = Gender)) +
-  geom_ribbon(alpha = 0.16, color = NA) +
-  geom_line(linewidth = 0.9) +
-  geom_rug(data = ang_rug, aes(x = Anger), sides = "b", alpha = 0.25,
-           color = "grey45", inherit.aes = FALSE) +
-  scale_color_manual(values = gen_pal) +
-  scale_fill_manual(values = gen_pal) +
-  coord_cartesian(ylim = c(0.15, 0.80)) +
-  labs(
-    title = "Endorsement by Anger and Gender",
-    subtitle = "Parallel curves (tail rug shows sparse Anger > 30)",
-    x = "Trait Anger score", y = "Expected P(y = 1)", color = NULL, fill = NULL
-  ) +
-  theme_bw(base_size = 10.5)
+  geom_ribbon(alpha = 0.2, color = NA) +
+  geom_line() +
+  facet_grid(. ~ model) +
+  labs(x = "Anger", y = "Expected P(y = 1)")
 
-cell_prob <- transform(vm$prob_cell_gender, mode = factor(mode, levels = c("do", "want")))
+df_cell <- rbind(
+  transform(vb$prob_cell_gender, model = "brms (near-linear)"),
+  transform(vm$prob_cell_gender, model = "bartisan (nonlinear)")
+)
+df_cell$model <- factor(df_cell$model, levels = model_levels)
+df_cell$mode  <- factor(df_cell$mode, levels = c("do", "want"))
 
-p_cell <- ggplot(cell_prob,
+p_cell <- ggplot(df_cell,
                  aes(x = btype, y = estimate, ymin = lower, ymax = upper, color = Gender)) +
-  geom_pointrange(position = position_dodge(width = 0.45), size = 0.42, fatten = 2.2,
-                  show.legend = FALSE) +
-  facet_grid(. ~ mode) +
-  scale_color_manual(values = gen_pal) +
-  coord_cartesian(ylim = c(0.15, 0.80)) +
-  labs(
-    title = "Endorsement by Mode, Behavior, and Gender",
-    subtitle = "Crossover on do:curse/scold vs want:shout",
-    x = NULL, y = NULL, color = NULL
-  ) +
-  theme_bw(base_size = 10.5)
+  geom_pointrange(position = position_dodge(width = 0.35), show.legend = FALSE) +
+  facet_grid(model ~ mode) +
+  labs(x = "Behavior type", y = "Expected P(y = 1)")
 
-(p_ang + p_cell) +
-  plot_layout(widths = c(1, 1.15), guides = "collect") &
-  theme(legend.position = "bottom")
+(p_ang / p_cell) + plot_layout(heights = c(1, 1.5), guides = "collect")
 ```
 
 Plotting the median-centered `bartisan` draws directly by `mode` and `btype` reveals the DIF/DBF pattern on the log-odds scale before fitting any comparison model:
@@ -200,8 +193,8 @@ dif_sum <- transform(item_grid,
   u95  = apply(dif_draws, 2L, quantile, 0.975),
   mode = factor(mode, levels = c("do", "want")))
 ggplot(dif_sum, aes(x = mean, y = reorder(item, mean), xmin = l95, xmax = u95, color = btype)) +
-  geom_vline(xintercept = 0, linetype = "dashed", color = "grey55") +
-  geom_pointrange(size = 0.4) + facet_grid(mode ~ ., scales = "free_y") + theme_bw()
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_pointrange() + facet_grid(mode ~ ., scales = "free_y")
 ```
 
 ```{r plot0-bartisan-only}
@@ -215,24 +208,12 @@ dif_sum <- transform(
   u95  = apply(c1$diag_m$draws, 2L, quantile, 0.975),
   mode = factor(mode, levels = c("do", "want"))
 )
-btype_pal <- c("curse" = "#D95F02", "scold" = "#1B6CA8", "shout" = "#1B9E77")
 
 ggplot(dif_sum, aes(x = mean, y = reorder(item, mean), xmin = l95, xmax = u95, color = btype)) +
-  geom_vline(xintercept = 0, linetype = "dashed", color = "grey55") +
-  geom_pointrange(size = 0.38, fatten = 2.2) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_pointrange() +
   facet_grid(mode ~ ., scales = "free_y") +
-  scale_color_manual(values = btype_pal) +
-  labs(
-    title = "bartisan Item-Level Male DIF by Mode and Behavior Type",
-    subtitle = "95% posterior credible intervals after row-median centering (zero interactions typed)",
-    x = "Median-centered male DIF (log-odds)", y = NULL, color = "Behavior type"
-  ) +
-  theme_bw(base_size = 11) +
-  theme(
-    legend.position = "bottom",
-    axis.text.y = element_text(size = 8.5),
-    strip.text.y = element_text(angle = 0, face = "bold")
-  )
+  labs(x = "Median-centered male DIF (log-odds)", y = NULL, color = "Behavior type")
 ```
 
 Averaging the median-centered posterior draws within each `mode x btype` combination produces the 6-cell DBF summary below:
@@ -285,13 +266,9 @@ dbf_df$cell  <- factor(dbf_df$cell, levels = cell_order)
 dbf_df$model <- factor(dbf_df$model, levels = c("bartisan", "brms", "glmer"))
 
 ggplot(dbf_df, aes(x = mean, y = cell, xmin = l95, xmax = u95, color = model)) +
-  geom_vline(xintercept = 0, linetype = "dashed", color = "grey55") +
-  geom_pointrange(position = position_dodge(width = 0.55), size = 0.45) +
-  scale_color_manual(values = pal) +
-  labs(title = "6-Cell mode x btype DBF (95% CrI / CI)",
-       x = "Mean male DIF (log-odds)", y = NULL, color = NULL) +
-  theme_bw(base_size = 11) +
-  theme(legend.position = "bottom")
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_pointrange(position = position_dodge(width = 0.5)) +
+  labs(x = "Mean male DIF (log-odds)", y = NULL, color = NULL)
 ```
 
 ```{r plot2-items}
@@ -325,20 +302,12 @@ df_items$model <- factor(df_items$model, levels = c("bartisan", "brms", "glmer")
 r_bo <- cor(colMeans(c1$diag_m$draws), colMeans(c1$brms_ora_draws))
 
 ggplot(df_items, aes(x = mean, y = item, xmin = l95, xmax = u95, color = model)) +
-  geom_vline(xintercept = 0, linetype = "dashed", color = "grey55") +
-  geom_pointrange(position = position_dodge(width = 0.65), size = 0.30, fatten = 2.0) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_pointrange(position = position_dodge(width = 0.6)) +
   facet_grid(cell ~ ., scales = "free_y", space = "free_y") +
-  scale_color_manual(values = pal) +
   labs(
     title = sprintf("24-Item Male DIF by Bundle (r = %.3f: bartisan vs brms)", r_bo),
-    subtitle = "bartisan min SE = 0.213 vs glmer min SE = 0.286; brms locks items flat per bundle",
     x = "Median-centered male DIF (log-odds)", y = NULL, color = NULL
-  ) +
-  theme_bw(base_size = 10.5) +
-  theme(
-    legend.position = "bottom",
-    axis.text.y = element_text(size = 8.5),
-    strip.text.y = element_text(angle = 0, face = "bold")
   )
 ```
 
