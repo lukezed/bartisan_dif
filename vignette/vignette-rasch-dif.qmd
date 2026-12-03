@@ -25,7 +25,6 @@ c1 <- readRDS(rds_path("case1-verbagg-mid-final.rds"))
 vp <- readRDS(rds_path("case1-verbagg-print.rds"))
 vm <- readRDS(rds_path("case1-verbagg-micro.rds"))
 bk <- readRDS(rds_path("case1-buerkner-exact.rds"))
-rs <- readRDS(rds_path("case1-brms-rslope.rds"))
 ```
 
 ## 1. Why Exploratory DIF Matters: Bürkner's Two Parametric Choices
@@ -221,6 +220,8 @@ p_cell <- ggplot(df_cell,
 (p_ang / p_cell) + plot_layout(heights = c(1, 1.5), guides = "collect")
 ```
 
+Notice the `do:shout` panel in the lower row: in `brms (cov2)`, specifying `mode:Gender` without `btype:Gender` leaks male advantage from `do:curse` and `do:scold` onto unbiased `do:shout` items (`P(Male) = 0.285` vs `bartisan`'s `0.255`), while `Anger` extrapolates linearly into the sparse upper tail. Because `bartisan` discovers feature interactions natively, it isolates `do:shout` without typing any interactions.
+
 Plotting the median-centered `bartisan` draws directly by `mode` and `btype` reveals the full item-level DIF structure on the log-odds scale without any hand-coded interaction terms:
 
 ```{r}
@@ -286,32 +287,29 @@ knitr::kable(grp_tab, row.names = FALSE)
 
 Substantively, men more readily endorse **actually doing** cursing (`+0.51`) and scolding (`+0.63`), whereas women more readily endorse **wanting to shout** (`-0.65`). Without ever constructing `va$dif`, `bartisan`'s implied `do & (curse | scold) - other` contrast (`+0.839 [+0.538, +1.149]`) automatically recovers Bürkner's hand-coded `dif1` effect (`+0.941 [+0.659, +1.208]`), while confirming from the same fit that `Anger` does not moderate gender DIF (`0/24` items flagged at 95% CrI).
 
-## 4. Comparing `bartisan` Against Parametric `brms` Specifications
+## 4. Comparing `bartisan`, `brms (cov2)`, and Full-Interaction `brms`
 
-To illustrate the full Bayesian progression on `VerbAgg`, we compare `bartisan` side by side with two parametric `brms` baselines: a minimal random-slope DIF model without item features (`y ~ Anger_z + male + (1 | id) + (1 + male | item)`, `brms (random slope)`) and Bürkner's partial fixed-interaction model (`mode:Gender + (0 + Gender | item)`, `brms (cov2)`):
+To isolate the cost of incomplete vs exhaustive parametric interaction specification, we compare `bartisan` against Bürkner's partial fixed-interaction model (`mode:Gender + (0 + Gender | item)`, `brms (cov2)`) and a saturated 3-way interaction model (`y ~ Anger_z + male * mode * btype + male:situ + (1 | id) + (1 | item)`, `brms (cov2 full)`):
 
 ```{r plot1-groups}
 #| echo: false
 #| fig-width: 7.5
 #| fig-height: 3.6
-stopifnot(identical(as.character(rs$item_summary$item), as.character(meta$item)))
-
 grp_df <- do.call(rbind, lapply(c1$cell_list, function(cl) {
   idx <- meta$mode == cl$mode & meta$btype == cl$btype
   cov2_cell <- summ_ci(rowMeans(bk$cov2_dif_draws[, idx, drop = FALSE]))
-  rs_cell   <- summ_ci(rowMeans(rs$dif_draws[, idx, drop = FALSE]))
   cell_lab  <- paste0(cl$mode, ":", cl$btype)
   rbind(
     data.frame(cell = cell_lab, model = "bartisan",
                mean = cl$BART_vc["mean"], l95 = cl$BART_vc["l95"], u95 = cl$BART_vc["u95"]),
+    data.frame(cell = cell_lab, model = "brms (cov2 full)",
+               mean = cl$BRMS_ora["mean"], l95 = cl$BRMS_ora["l95"], u95 = cl$BRMS_ora["u95"]),
     data.frame(cell = cell_lab, model = "brms (cov2)",
-               mean = cov2_cell["mean"], l95 = cov2_cell["l95"], u95 = cov2_cell["u95"]),
-    data.frame(cell = cell_lab, model = "brms (random slope)",
-               mean = rs_cell["mean"], l95 = rs_cell["l95"], u95 = rs_cell["u95"])
+               mean = cov2_cell["mean"], l95 = cov2_cell["l95"], u95 = cov2_cell["u95"])
   )
 }))
 grp_df$cell  <- factor(grp_df$cell, levels = cell_order)
-grp_df$model <- factor(grp_df$model, levels = c("bartisan", "brms (cov2)", "brms (random slope)"))
+grp_df$model <- factor(grp_df$model, levels = c("bartisan", "brms (cov2 full)", "brms (cov2)"))
 
 pos_grp <- position_dodge(width = 0.5)
 ggplot(grp_df, aes(x = mean, y = cell, xmin = l95, xmax = u95, color = model)) +
@@ -340,17 +338,14 @@ summ_mat <- function(m, model_name) {
 
 df_items <- rbind(
   summ_mat(c1$diag_m$draws,   "bartisan"),
-  summ_mat(bk$cov2_dif_draws, "brms (cov2)"),
-  summ_mat(rs$dif_draws,      "brms (random slope)")
+  summ_mat(c1$brms_ora_draws, "brms (cov2 full)"),
+  summ_mat(bk$cov2_dif_draws, "brms (cov2)")
 )
 df_items$cell <- factor(df_items$cell, levels = rev(cell_order))
 ord_idx <- order(factor(paste0(meta$mode, ":", meta$btype), levels = cell_order),
                  meta$situ, as.character(meta$item))
 df_items$item  <- factor(df_items$item, levels = as.character(meta$item[ord_idx]))
-df_items$model <- factor(df_items$model, levels = c("bartisan", "brms (cov2)", "brms (random slope)"))
-
-r_bc <- cor(colMeans(c1$diag_m$draws), colMeans(bk$cov2_dif_draws))
-r_br <- cor(colMeans(c1$diag_m$draws), colMeans(rs$dif_draws))
+df_items$model <- factor(df_items$model, levels = c("bartisan", "brms (cov2 full)", "brms (cov2)"))
 
 pos_it <- position_dodge(width = 0.6)
 ggplot(df_items, aes(x = mean, y = item, xmin = l95, xmax = u95, color = model)) +
@@ -366,7 +361,9 @@ ggplot(df_items, aes(x = mean, y = item, xmin = l95, xmax = u95, color = model))
 
 ### Why This Matters
 
-In applied DIF screening, specifying interactions by hand forces an unnecessary trade-off. A feature-blind `brms (random slope)` baseline ignores item facets (`mean SE = 0.286`, `min SE = 0.255`), shrinks real effects toward zero, and flags only `3/8` biased `do:curse/scold` items. Adding a partial fixed interaction (`mode:Gender` in `brms (cov2)`) tightens intervals (`mean SE = 0.242`), but omitting `btype:Gender` spills gender bias onto the unbiased `do:shout` items (`+0.328`, flagging `S3DoShout`) while flagging only `4/8` `do:curse/scold` items. With zero interaction terms typed, `bartisan` matches `cov2`'s precision (`mean SE = 0.243`, `min SE = 0.213`), keeps `do:shout` near zero (`+0.072`, `0/4` flagged), detects `6/8` biased `do:curse/scold` items (`+0.506` and `+0.633`), aligns closely with both baselines ($r = 0.946$ vs `cov2`; $r = 0.965$ vs `random slope`), and recovers the `dif1` contrast (`+0.839` vs `+0.941`) before any confirmatory follow-up.
+Parametric `brms` achieves interaction completeness only when every relevant higher-order term is specified explicitly. Stopping one interaction short (`brms (cov2)`, specifying `mode:Gender` without `btype:Gender`) spills male DIF onto unbiased `do:shout` items (`+0.328`, flagging `S3DoShout`) while detecting only `4/8` `do:curse/scold` items. Saturating the interactions by hand (`brms (cov2 full)`) removes that `do:shout` spillover (`-0.015`, flagging `8/8` `do:curse/scold` items), but assumes an analyst knows which 3-way terms to type in advance and constrains items within each cell to parallel constants.
+
+Because interaction discovery is native to `bartisan`, a single formula keeps `do:shout` near zero (`+0.072`, `0/4` flagged), detects `6/8` `do:curse/scold` items (`+0.506` and `+0.633`), tracks `brms (cov2 full)` closely ($r = 0.963$, vs $r = 0.946$ with `cov2`), and recovers the `dif1` contrast (`+0.839` vs `+0.941`). This makes `bartisan` a natural exploratory DIF check for spotting omitted interactions or spillover before fitting a parsimonious confirmatory `brms` model.
 
 ## References
 
