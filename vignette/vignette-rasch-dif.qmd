@@ -36,18 +36,23 @@ We illustrate this on `lme4::VerbAgg`, which records 7,584 binary responses (`r2
 
 ```{r data-setup}
 data("VerbAgg", package = "lme4")
-va <- VerbAgg
+va         <- VerbAgg
 va$y       <- as.numeric(va$r2 == "Y")
 va$male    <- as.numeric(va$Gender == "M")
 va$Anger_z <- as.numeric(scale(va$Anger))
-for (col in c("id", "item", "mode", "btype", "situ")) va[[col]] <- factor(va[[col]])
+
+for (col in c("id", "item", "mode", "btype", "situ")) {
+  va[[col]] <- factor(va[[col]])
+}
 
 item_grid <- unique(va[, c("item", "mode", "btype", "situ")])
 item_grid <- item_grid[order(item_grid$item), ]
-item_grid$id <- va$id[1L]; item_grid$Anger_z <- 0; item_grid$male <- 1
+item_grid$id      <- va$id[1L]
+item_grid$Anger_z <- 0
+item_grid$male    <- 1
 
-knitr::kable(head(va[, c("id", "item", "mode", "btype", "situ", "male", "Anger_z", "y")], 4),
-             digits = 2, row.names = FALSE)
+cols <- c("id", "item", "mode", "btype", "situ", "male", "Anger_z", "y")
+knitr::kable(head(va[, cols], 4), digits = 2, row.names = FALSE)
 ```
 
 In his `brms` IRT tutorial, Bürkner (2021) examines gender bias on `VerbAgg` using two contrasting parametric specifications:
@@ -55,14 +60,23 @@ In his `brms` IRT tutorial, Bürkner (2021) examines gender bias on `VerbAgg` us
 ```{r}
 #| eval: false
 # Choice 1 (cov2): hand-picked fixed mode:Gender + generic random item slopes
-brm(y ~ Anger_z + Gender + btype + situ + mode + mode:Gender +
-      (0 + Gender | item) + (0 + mode | id),
-    data = va, family = bernoulli("logit"))
+brm(
+  y ~ Anger_z + Gender + btype + situ + mode + mode:Gender +
+    (0 + Gender | item) + (0 + mode | id),
+  data   = va,
+  family = bernoulli("logit")
+)
 
 # Choice 2 (dif1): sharp 1-df indicator built from a known DIF pattern
-va$dif <- as.numeric(with(va, Gender == "F" & mode == "do" & btype %in% c("curse", "scold")))
-brm(y ~ Gender + dif + (1 | item) + (1 | id),
-    data = va, family = bernoulli("logit"))
+va$dif <- as.numeric(with(
+  va,
+  Gender == "F" & mode == "do" & btype %in% c("curse", "scold")
+))
+brm(
+  y ~ Gender + dif + (1 | item) + (1 | id),
+  data   = va,
+  family = bernoulli("logit")
+)
 ```
 
 - **Choice 1 (`cov2`):** Specifies `mode:Gender` (`+0.871 [+0.397, +1.351]`) as a fixed effect while leaving remaining item differences to unstructured random slopes `(0 + Gender | item)`. This captures the coarse `do` vs `want` shift, but omits `Gender` interactions with `btype`, `situ`, or `Anger` (`min SE = 0.220` across items) and imposes a fixed logit-linear slope on `Anger`.
@@ -97,9 +111,16 @@ fit_va <- bartisan(
   y ~ item + mode + btype + situ + Anger_z +
     vc(male, ~ item + mode + btype + situ + Anger_z, center = "mid") +
     (1 | id) + (1 | item),
-  data = va, family = binomial("logit"),
-  control = bartisan_control(chains = 4L, num_burn = 1000L, num_draws = 1000L,
-                             num_trees = 50L, gate = "smoothstep", categorical = "subset")
+  data    = va,
+  family  = binomial("logit"),
+  control = bartisan_control(
+    chains      = 4L,
+    num_burn    = 1000L,
+    num_draws   = 1000L,
+    num_trees   = 50L,
+    gate        = "smoothstep",
+    categorical = "subset"
+  )
 )
 ```
 
@@ -148,10 +169,17 @@ Bürkner (2021, Figure 7) visualizes expected endorsement probabilities $P(y = 1
 
 ```{r}
 #| eval: false
-pd_anger <- partial_dependence(fit_va, ~ Anger_z + male,
-                               values = list(male = c(0, 1)), grid = 13L)
-p0 <- predict(fit_va, newdata = transform(va, male = 0), type = "response", draws = TRUE)
-p1 <- predict(fit_va, newdata = transform(va, male = 1), type = "response", draws = TRUE)
+pd_anger <- partial_dependence(
+  fit_va,
+  ~ Anger_z + male,
+  values = list(male = c(0, 1)),
+  grid   = 13L
+)
+
+p0 <- predict(fit_va, newdata = transform(va, male = 0),
+              type = "response", draws = TRUE)
+p1 <- predict(fit_va, newdata = transform(va, male = 1),
+              type = "response", draws = TRUE)
 ```
 
 ```{r plot-micro-prob}
@@ -197,14 +225,19 @@ Plotting the median-centered `bartisan` draws directly by `mode` and `btype` rev
 
 ```{r}
 #| eval: false
-dif_sum <- transform(item_grid,
+dif_sum <- transform(
+  item_grid,
   mean = colMeans(dif_draws),
   l95  = apply(dif_draws, 2L, quantile, 0.025),
   u95  = apply(dif_draws, 2L, quantile, 0.975),
-  mode = factor(mode, levels = c("do", "want")))
-ggplot(dif_sum, aes(x = mean, y = reorder(item, mean), xmin = l95, xmax = u95, color = btype)) +
+  mode = factor(mode, levels = c("do", "want"))
+)
+
+ggplot(dif_sum, aes(x = mean, y = reorder(item, mean),
+                    xmin = l95, xmax = u95, color = btype)) +
   geom_vline(xintercept = 0, linetype = "dashed") +
-  geom_linerange(linewidth = 0.45) + geom_point(size = 1.5) +
+  geom_linerange(linewidth = 0.45) +
+  geom_point(size = 1.5) +
   facet_grid(mode ~ ., scales = "free_y")
 ```
 
@@ -326,15 +359,14 @@ ggplot(df_items, aes(x = mean, y = item, xmin = l95, xmax = u95, color = model))
   geom_point(position = pos_it, size = 1.1) +
   facet_grid(cell ~ ., scales = "free_y", space = "free_y") +
   labs(
-    title = sprintf("24-Item Male DIF across Bayesian Models (r = %.3f vs cov2; r = %.3f vs random slope)",
-                    r_bc, r_br),
+    title = "24-Item Male DIF by Model",
     x = "Median-centered male DIF (log-odds)", y = NULL, color = NULL
   )
 ```
 
 ### Why This Matters
 
-In applied DIF screening, specifying interactions by hand forces an unnecessary trade-off. A feature-blind `brms (random slope)` baseline ignores item facets (`mean SE = 0.286`, `min SE = 0.255`), shrinks real effects toward zero, and flags only `3/8` biased `do:curse/scold` items. Adding a partial fixed interaction (`mode:Gender` in `brms (cov2)`) tightens intervals (`mean SE = 0.242`), but omitting `btype:Gender` spills gender bias onto the unbiased `do:shout` items (`+0.328`, flagging `S3DoShout`) while flagging only `4/8` `do:curse/scold` items. With zero interaction terms typed, `bartisan` matches `cov2`'s precision (`mean SE = 0.243`, `min SE = 0.213`), keeps `do:shout` near zero (`+0.072`, `0/4` flagged), detects `6/8` biased `do:curse/scold` items (`+0.506` and `+0.633`), and recovers the `dif1` contrast (`+0.839` vs `+0.941`) before any confirmatory follow-up.
+In applied DIF screening, specifying interactions by hand forces an unnecessary trade-off. A feature-blind `brms (random slope)` baseline ignores item facets (`mean SE = 0.286`, `min SE = 0.255`), shrinks real effects toward zero, and flags only `3/8` biased `do:curse/scold` items. Adding a partial fixed interaction (`mode:Gender` in `brms (cov2)`) tightens intervals (`mean SE = 0.242`), but omitting `btype:Gender` spills gender bias onto the unbiased `do:shout` items (`+0.328`, flagging `S3DoShout`) while flagging only `4/8` `do:curse/scold` items. With zero interaction terms typed, `bartisan` matches `cov2`'s precision (`mean SE = 0.243`, `min SE = 0.213`), keeps `do:shout` near zero (`+0.072`, `0/4` flagged), detects `6/8` biased `do:curse/scold` items (`+0.506` and `+0.633`), aligns closely with both baselines ($r = 0.946$ vs `cov2`; $r = 0.965$ vs `random slope`), and recovers the `dif1` contrast (`+0.839` vs `+0.941`) before any confirmatory follow-up.
 
 ## References
 
