@@ -121,18 +121,13 @@ In `bartisan`, the baseline forest $f_0$ handles item difficulties and covariate
 #| eval: false
 fit_va <- bartisan(
   y ~ item + mode + btype + situ + Anger_z +
-    vc(male, ~ item + mode + btype + situ + Anger_z, center = "mid") +
+    vc(male, center = "mid") +
     (1 | id) + (1 | item),
-  data    = va,
-  family  = binomial("logit"),
-  control = bartisan_control(
-    chains      = 4L,
-    num_burn    = 1000L,
-    num_draws   = 1000L,
-    num_trees   = 50L,
-    gate        = "smoothstep",
-    categorical = "subset"
-  )
+  data   = va,
+  family = binomial("logit"),
+  chains = 4L, num_burn = 1000L, num_draws = 1000L
+  # defaults: vc(male, ~ item + mode + btype + situ + Anger_z),
+  #           num_trees = 50L, gate = "smoothstep", categorical = "subset"
 )
 ```
 
@@ -183,10 +178,8 @@ Bürkner (2021, Figure 7) visualizes expected endorsement probabilities $P(y = 1
 #| eval: false
 pd_anger <- partial_dependence(
   fit_va,
-  ~ Anger_z + male,
-  values     = list(male = c(0, 1)),
-  grid       = 13L,
-  iterations = seq(1L, 4000L, by = 4L)
+  ~ Anger_z + male
+  # grid = 13L, iterations = seq(1L, 4000L, by = 4L) # optional thinning
 )
 
 p0 <- predict(fit_va, newdata = transform(va, male = 0),
