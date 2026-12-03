@@ -25,6 +25,7 @@ c1 <- readRDS(rds_path("case1-verbagg-mid-final.rds"))
 vp <- readRDS(rds_path("case1-verbagg-print.rds"))
 vm <- readRDS(rds_path("case1-verbagg-micro.rds"))
 bk <- readRDS(rds_path("case1-buerkner-exact.rds"))
+rs <- readRDS(rds_path("case1-brms-rslope.rds"))
 ```
 
 ## 1. Why Exploratory DIF Matters: Bürkner's Two Parametric Choices
@@ -252,30 +253,32 @@ knitr::kable(grp_tab, row.names = FALSE)
 
 Substantively, men more readily endorse **actually doing** cursing (`+0.51`) and scolding (`+0.63`), whereas women more readily endorse **wanting to shout** (`-0.65`). Without ever constructing `va$dif`, `bartisan`'s implied `do & (curse | scold) - other` contrast (`+0.839 [+0.538, +1.149]`) automatically recovers Bürkner's hand-coded `dif1` effect (`+0.941 [+0.659, +1.208]`), while confirming from the same fit that `Anger` does not moderate gender DIF (`0/24` items flagged at 95% CrI).
 
-## 4. Comparing `bartisan`, Bürkner's `brms (cov2)`, and `glmer`
+## 4. Comparing `bartisan` Against Parametric `brms` Specifications
 
-To benchmark these exploratory estimates against parametric alternatives, we compare `bartisan` side by side with Bürkner's `brms (cov2)` model and an unpooled frequentist Rasch DIF model (`glmer(y ~ 0 + item + Anger_z + male:item + (1 | id), family = binomial())`):
+To illustrate the full Bayesian progression on `VerbAgg`, we compare `bartisan` side by side with two parametric `brms` baselines: a minimal random-slope DIF model without item features (`y ~ Anger_z + male + (1 | id) + (1 + male | item)`, `brms (random slope)`) and Bürkner's partial fixed-interaction model (`mode:Gender + (0 + Gender | item)`, `brms (cov2)`):
 
 ```{r plot1-groups}
 #| echo: false
 #| fig-width: 7.5
 #| fig-height: 3.6
+stopifnot(identical(as.character(rs$item_summary$item), as.character(meta$item)))
+
 grp_df <- do.call(rbind, lapply(c1$cell_list, function(cl) {
   idx <- meta$mode == cl$mode & meta$btype == cl$btype
   cov2_cell <- summ_ci(rowMeans(bk$cov2_dif_draws[, idx, drop = FALSE]))
-  gl_cell   <- summ_ci(rowMeans(c1$mvn_gl[, idx, drop = FALSE]))
+  rs_cell   <- summ_ci(rowMeans(rs$dif_draws[, idx, drop = FALSE]))
   cell_lab  <- paste0(cl$mode, ":", cl$btype)
   rbind(
     data.frame(cell = cell_lab, model = "bartisan",
                mean = cl$BART_vc["mean"], l95 = cl$BART_vc["l95"], u95 = cl$BART_vc["u95"]),
     data.frame(cell = cell_lab, model = "brms (cov2)",
                mean = cov2_cell["mean"], l95 = cov2_cell["l95"], u95 = cov2_cell["u95"]),
-    data.frame(cell = cell_lab, model = "glmer",
-               mean = gl_cell["mean"], l95 = gl_cell["l95"], u95 = gl_cell["u95"])
+    data.frame(cell = cell_lab, model = "brms (random slope)",
+               mean = rs_cell["mean"], l95 = rs_cell["l95"], u95 = rs_cell["u95"])
   )
 }))
 grp_df$cell  <- factor(grp_df$cell, levels = cell_order)
-grp_df$model <- factor(grp_df$model, levels = c("bartisan", "brms (cov2)", "glmer"))
+grp_df$model <- factor(grp_df$model, levels = c("bartisan", "brms (cov2)", "brms (random slope)"))
 
 pos_grp <- position_dodge(width = 0.5)
 ggplot(grp_df, aes(x = mean, y = cell, xmin = l95, xmax = u95, color = model)) +
@@ -303,17 +306,18 @@ summ_mat <- function(m, model_name) {
 }
 
 df_items <- rbind(
-  summ_mat(c1$diag_m$draws,    "bartisan"),
-  summ_mat(bk$cov2_dif_draws,  "brms (cov2)"),
-  summ_mat(c1$mvn_gl,          "glmer")
+  summ_mat(c1$diag_m$draws,   "bartisan"),
+  summ_mat(bk$cov2_dif_draws, "brms (cov2)"),
+  summ_mat(rs$dif_draws,      "brms (random slope)")
 )
 df_items$cell <- factor(df_items$cell, levels = rev(cell_order))
 ord_idx <- order(factor(paste0(meta$mode, ":", meta$btype), levels = cell_order),
                  meta$situ, as.character(meta$item))
 df_items$item  <- factor(df_items$item, levels = as.character(meta$item[ord_idx]))
-df_items$model <- factor(df_items$model, levels = c("bartisan", "brms (cov2)", "glmer"))
+df_items$model <- factor(df_items$model, levels = c("bartisan", "brms (cov2)", "brms (random slope)"))
 
 r_bc <- cor(colMeans(c1$diag_m$draws), colMeans(bk$cov2_dif_draws))
+r_br <- cor(colMeans(c1$diag_m$draws), colMeans(rs$dif_draws))
 
 pos_it <- position_dodge(width = 0.6)
 ggplot(df_items, aes(x = mean, y = item, xmin = l95, xmax = u95, color = model)) +
@@ -322,14 +326,15 @@ ggplot(df_items, aes(x = mean, y = item, xmin = l95, xmax = u95, color = model))
   geom_point(position = pos_it, size = 1.1) +
   facet_grid(cell ~ ., scales = "free_y", space = "free_y") +
   labs(
-    title = sprintf("24-Item Male DIF across Models (r = %.3f: bartisan vs brms cov2)", r_bc),
+    title = sprintf("24-Item Male DIF across Bayesian Models (r = %.3f vs cov2; r = %.3f vs random slope)",
+                    r_bc, r_br),
     x = "Median-centered male DIF (log-odds)", y = NULL, color = NULL
   )
 ```
 
 ### Why This Matters
 
-In applied DIF screening, you rarely know in advance which item facets or person covariates interact to produce bias. A single `bartisan` formula replaces manual dummy construction with adaptive feature pooling, tightening item intervals relative to unpooled `glmer` (`min SE = 0.213` vs `0.286`) while aligning closely with Bürkner's `brms (cov2)` ($r = 0.946$) and recovering the sharp `dif1` contrast (`+0.941`) without typing `va$dif`. Once `bartisan` surfaces candidate item groups or outliers, researchers can follow up with targeted confirmatory tests on independent items or splits.
+In applied DIF screening, specifying interactions by hand forces an unnecessary trade-off. A feature-blind `brms (random slope)` baseline ignores item facets (`mean SE = 0.286`, `min SE = 0.255`), shrinks real effects toward zero, and flags only `3/8` biased `do:curse/scold` items. Adding a partial fixed interaction (`mode:Gender` in `brms (cov2)`) tightens intervals (`mean SE = 0.242`), but omitting `btype:Gender` spills gender bias onto the unbiased `do:shout` items (`+0.328`, flagging `S3DoShout`) while flagging only `4/8` `do:curse/scold` items. With zero interaction terms typed, `bartisan` matches `cov2`'s precision (`mean SE = 0.243`, `min SE = 0.213`), keeps `do:shout` near zero (`+0.072`, `0/4` flagged), detects `6/8` biased `do:curse/scold` items (`+0.506` and `+0.633`), and recovers the `dif1` contrast (`+0.839` vs `+0.941`) before any confirmatory follow-up.
 
 ## References
 
