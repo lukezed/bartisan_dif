@@ -2,7 +2,7 @@
 
 Rendered vignette: <https://lukezed.github.io/bartisan_dif/>
 
-This showcase repository accompanies an exploratory psychometric study using varying-coefficient Bayesian Additive Regression Trees (`bartisan`) to detect differential item functioning (DIF) in explanatory Rasch models. Parametric models achieve interaction completeness only by specifying item-by-group interactions or sharp indicator variables in advance, whereas varying-coefficient BART with crossed random intercepts discovers higher-order item and covariate interactions automatically as an exploratory check. The live page presents a self-contained `lme4::VerbAgg` walkthrough comparing `bartisan` against Bürkner's (2021) `brms` specifications and a full-interaction `brms` benchmark.
+This showcase repository accompanies an exploratory psychometric study using varying-coefficient Bayesian Additive Regression Trees (`bartisan`) to detect differential item functioning (DIF) in explanatory Rasch models. Parametric models achieve interaction completeness only by specifying item-by-group interactions or sharp indicator variables in advance, whereas varying-coefficient BART with crossed random intercepts discovers higher-order item and covariate interactions automatically as an exploratory check. The live page presents a self-contained `lme4::VerbAgg` walkthrough comparing `bartisan` against Bürkner's (2021) `brms` specifications (`cov` and `dif1`) and a full-interaction `brms` benchmark (`cov full`).
 
 ## Repository layout
 

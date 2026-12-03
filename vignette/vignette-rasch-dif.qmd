@@ -25,6 +25,7 @@ c1 <- readRDS(rds_path("case1-verbagg-mid-final.rds"))
 vp <- readRDS(rds_path("case1-verbagg-print.rds"))
 vm <- readRDS(rds_path("case1-verbagg-micro.rds"))
 bk <- readRDS(rds_path("case1-buerkner-exact.rds"))
+vb <- readRDS(rds_path("case1-brms-micro.rds"))
 ```
 
 ## 1. Why Exploratory DIF Matters: Bürkner's Two Parametric Choices
@@ -58,7 +59,7 @@ In his `brms` IRT tutorial, Bürkner (2021) examines gender bias on `VerbAgg` us
 
 ```{r}
 #| eval: false
-# Choice 1 (cov2): hand-picked fixed mode:Gender + generic random item slopes
+# Choice 1 (cov): hand-picked fixed mode:Gender + generic random item slopes
 brm(
   y ~ Anger_z + Gender + btype + situ + mode + mode:Gender +
     (0 + Gender | item) + (0 + mode | id),
@@ -78,26 +79,37 @@ brm(
 )
 ```
 
-- **Choice 1 (`cov2`):** Specifies `mode:Gender` (`+0.871 [+0.397, +1.351]`) as a fixed effect while leaving remaining item differences to unstructured random slopes `(0 + Gender | item)`. This captures the coarse `do` vs `want` shift, but omits `Gender` interactions with `btype`, `situ`, or `Anger` (`min SE = 0.220` across items) and imposes a fixed logit-linear slope on `Anger`.
+- **Choice 1 (`cov`):** Specifies `mode:Gender` (`+0.871 [+0.397, +1.351]`) as a fixed effect while leaving remaining item differences to unstructured random slopes `(0 + Gender | item)`. This captures the coarse `do` vs `want` shift, but omits `Gender` interactions with `btype`, `situ`, or `Anger` (`min SE = 0.220` across items) and imposes a fixed logit-linear slope on `Anger`.
 - **Choice 2 (`dif1`):** Tests a sharp 1-df dummy (`dif = -0.941 [-1.208, -0.659]`, or `+0.941 [+0.659, +1.208]` as a male minus female difference on `do` + `{curse, scold}`). That delivers high precision, **but only because the analyst already knew and coded the exact 8-item DIF subset in advance**.
 
 ```{r brms-choices-table}
 #| echo: false
-r_cov2 <- bk$fe_cov2["GenderM:modedo", ]
+r_cov  <- bk$fe_cov2["GenderM:modedo", ]
 r_dif1 <- bk$fe_dif1["dif", ]
 choices_df <- data.frame(
-  Model     = c("Choice 1 (cov2)", "Choice 2 (dif1)"),
+  Model     = c("Choice 1 (cov)", "Choice 2 (dif1)"),
   Term      = c("GenderM:modedo", "dif (Female on do:curse/scold)"),
-  Estimate  = c(r_cov2["Estimate"], r_dif1["Estimate"]),
-  Est.Error = c(r_cov2["Est.Error"], r_dif1["Est.Error"]),
+  Estimate  = c(r_cov["Estimate"], r_dif1["Estimate"]),
+  Est.Error = c(r_cov["Est.Error"], r_dif1["Est.Error"]),
   `95% CrI` = c(
-    sprintf("[%+.3f, %+.3f]", r_cov2["Q2.5"], r_cov2["Q97.5"]),
+    sprintf("[%+.3f, %+.3f]", r_cov["Q2.5"], r_cov["Q97.5"]),
     sprintf("[%+.3f, %+.3f]", r_dif1["Q2.5"], r_dif1["Q97.5"])
   ),
   check.names = FALSE,
   stringsAsFactors = FALSE
 )
 knitr::kable(choices_df, digits = 3, row.names = FALSE)
+```
+
+To benchmark what happens when item-by-gender interactions are saturated by hand rather than left partial, we also fit a full-interaction parametric reference (`brms (cov full)`):
+
+```{r}
+#| eval: false
+brm(
+  y ~ Anger_z + male * mode * btype + male:situ + (1 | id) + (1 | item),
+  data   = va,
+  family = bernoulli("logit")
+)
 ```
 
 ## 2. Exploratory DIF in One `bartisan` Formula
@@ -164,7 +176,7 @@ knitr::kable(vp$raw_coef_head, digits = 3, row.names = FALSE)
 
 ### Micro Probability-Scale View (Bürkner, 2021, Fig. 7 Analogue)
 
-Bürkner (2021, Figure 7) visualizes expected endorsement probabilities $P(y = 1)$ across respondent `Anger` and `mode x Gender` using `brms::conditional_effects()`. Placing Bürkner's `brms (cov2)` fit alongside `bartisan` on the same marginal probability scale (via `partial_dependence()` and `predict(..., type = "response", draws = TRUE)`) directly contrasts the parametric logit-linear curve with `bartisan`'s nonparametric curve while showing the `mode x btype x Gender` crossover:
+Bürkner (2021, Figure 7) visualizes expected endorsement probabilities $P(y = 1)$ across respondent `Anger` and `mode x Gender` using `brms::conditional_effects()`. Placing `brms (cov)`, `brms (cov full)`, and `bartisan` side by side on the same marginal probability scale (via `partial_dependence()` and `predict(..., type = "response", draws = TRUE)`) shows both how interaction completeness affects `mode x btype x Gender` and how tree flexibility behaves on `Anger`:
 
 ```{r}
 #| eval: false
@@ -183,13 +195,14 @@ p1 <- predict(fit_va, newdata = transform(va, male = 1),
 
 ```{r plot-micro-prob}
 #| echo: false
-#| fig-width: 7.5
-#| fig-height: 6.2
-model_levels <- c("brms (cov2)", "bartisan")
+#| fig-width: 7.8
+#| fig-height: 7.4
+model_levels <- c("brms (cov)", "brms (cov full)", "bartisan")
 
 cols_ang <- c("Anger", "Gender", "estimate", "lower", "upper")
 df_ang <- rbind(
-  transform(bk$cov2_pd_anger_gender[, cols_ang], model = "brms (cov2)"),
+  transform(bk$cov2_pd_anger_gender[, cols_ang], model = "brms (cov)"),
+  transform(vb$pd_anger_gender[, cols_ang],      model = "brms (cov full)"),
   transform(vm$pd_anger_gender[, cols_ang],      model = "bartisan")
 )
 df_ang$model <- factor(df_ang$model, levels = model_levels)
@@ -203,7 +216,8 @@ p_ang <- ggplot(df_ang,
   labs(x = "Anger", y = "Expected P(y = 1)")
 
 df_cell <- rbind(
-  transform(bk$cov2_prob_cell_gender, model = "brms (cov2)"),
+  transform(bk$cov2_prob_cell_gender, model = "brms (cov)"),
+  transform(vb$prob_cell_gender,      model = "brms (cov full)"),
   transform(vm$prob_cell_gender,      model = "bartisan")
 )
 df_cell$model <- factor(df_cell$model, levels = model_levels)
@@ -217,10 +231,10 @@ p_cell <- ggplot(df_cell,
   facet_grid(model ~ mode) +
   labs(x = "Behavior type", y = "Expected P(y = 1)")
 
-(p_ang / p_cell) + plot_layout(heights = c(1, 1.5), guides = "collect")
+(p_ang / p_cell) + plot_layout(heights = c(1, 2.0), guides = "collect")
 ```
 
-Notice the `do:shout` panel in the lower row: in `brms (cov2)`, specifying `mode:Gender` without `btype:Gender` leaks male advantage from `do:curse` and `do:scold` onto unbiased `do:shout` items (`P(Male) = 0.285` vs `bartisan`'s `0.255`), while `Anger` extrapolates linearly into the sparse upper tail. Because `bartisan` discovers feature interactions natively, it isolates `do:shout` without typing any interactions.
+Notice the `do:shout` panel: in `brms (cov)`, specifying `mode:Gender` without `btype:Gender` leaks male advantage from `do:curse` and `do:scold` onto unbiased `do:shout` items (`P(Male) = 0.285`), whereas saturating the 3-way terms in `brms (cov full)` pulls that gap back down (`P(Male) = 0.235`). With zero interactions typed, `bartisan` isolates `do:shout` (`P(Male) = 0.255`) natively while avoiding linear extrapolation in the sparse `Anger > 30` tail.
 
 Plotting the median-centered `bartisan` draws directly by `mode` and `btype` reveals the full item-level DIF structure on the log-odds scale without any hand-coded interaction terms:
 
@@ -287,9 +301,9 @@ knitr::kable(grp_tab, row.names = FALSE)
 
 Substantively, men more readily endorse **actually doing** cursing (`+0.51`) and scolding (`+0.63`), whereas women more readily endorse **wanting to shout** (`-0.65`). Without ever constructing `va$dif`, `bartisan`'s implied `do & (curse | scold) - other` contrast (`+0.839 [+0.538, +1.149]`) automatically recovers Bürkner's hand-coded `dif1` effect (`+0.941 [+0.659, +1.208]`), while confirming from the same fit that `Anger` does not moderate gender DIF (`0/24` items flagged at 95% CrI).
 
-## 4. Comparing `bartisan`, `brms (cov2)`, and Full-Interaction `brms`
+## 4. Comparing `bartisan`, `brms (cov)`, and `brms (cov full)`
 
-To isolate the cost of incomplete vs exhaustive parametric interaction specification, we compare `bartisan` against Bürkner's partial fixed-interaction model (`mode:Gender + (0 + Gender | item)`, `brms (cov2)`) and a saturated 3-way interaction model (`y ~ Anger_z + male * mode * btype + male:situ + (1 | id) + (1 | item)`, `brms (cov2 full)`):
+To isolate the cost of incomplete vs exhaustive parametric interaction specification on the log-odds DIF scale, we compare `bartisan` against Bürkner's partial fixed-interaction model (`brms (cov)`) and the saturated 3-way interaction model (`brms (cov full)`):
 
 ```{r plot1-groups}
 #| echo: false
@@ -297,19 +311,19 @@ To isolate the cost of incomplete vs exhaustive parametric interaction specifica
 #| fig-height: 3.6
 grp_df <- do.call(rbind, lapply(c1$cell_list, function(cl) {
   idx <- meta$mode == cl$mode & meta$btype == cl$btype
-  cov2_cell <- summ_ci(rowMeans(bk$cov2_dif_draws[, idx, drop = FALSE]))
-  cell_lab  <- paste0(cl$mode, ":", cl$btype)
+  cov_cell <- summ_ci(rowMeans(bk$cov2_dif_draws[, idx, drop = FALSE]))
+  cell_lab <- paste0(cl$mode, ":", cl$btype)
   rbind(
     data.frame(cell = cell_lab, model = "bartisan",
                mean = cl$BART_vc["mean"], l95 = cl$BART_vc["l95"], u95 = cl$BART_vc["u95"]),
-    data.frame(cell = cell_lab, model = "brms (cov2 full)",
+    data.frame(cell = cell_lab, model = "brms (cov full)",
                mean = cl$BRMS_ora["mean"], l95 = cl$BRMS_ora["l95"], u95 = cl$BRMS_ora["u95"]),
-    data.frame(cell = cell_lab, model = "brms (cov2)",
-               mean = cov2_cell["mean"], l95 = cov2_cell["l95"], u95 = cov2_cell["u95"])
+    data.frame(cell = cell_lab, model = "brms (cov)",
+               mean = cov_cell["mean"], l95 = cov_cell["l95"], u95 = cov_cell["u95"])
   )
 }))
 grp_df$cell  <- factor(grp_df$cell, levels = cell_order)
-grp_df$model <- factor(grp_df$model, levels = c("bartisan", "brms (cov2 full)", "brms (cov2)"))
+grp_df$model <- factor(grp_df$model, levels = c("bartisan", "brms (cov full)", "brms (cov)"))
 
 pos_grp <- position_dodge(width = 0.5)
 ggplot(grp_df, aes(x = mean, y = cell, xmin = l95, xmax = u95, color = model)) +
@@ -338,14 +352,14 @@ summ_mat <- function(m, model_name) {
 
 df_items <- rbind(
   summ_mat(c1$diag_m$draws,   "bartisan"),
-  summ_mat(c1$brms_ora_draws, "brms (cov2 full)"),
-  summ_mat(bk$cov2_dif_draws, "brms (cov2)")
+  summ_mat(c1$brms_ora_draws, "brms (cov full)"),
+  summ_mat(bk$cov2_dif_draws, "brms (cov)")
 )
 df_items$cell <- factor(df_items$cell, levels = rev(cell_order))
 ord_idx <- order(factor(paste0(meta$mode, ":", meta$btype), levels = cell_order),
                  meta$situ, as.character(meta$item))
 df_items$item  <- factor(df_items$item, levels = as.character(meta$item[ord_idx]))
-df_items$model <- factor(df_items$model, levels = c("bartisan", "brms (cov2 full)", "brms (cov2)"))
+df_items$model <- factor(df_items$model, levels = c("bartisan", "brms (cov full)", "brms (cov)"))
 
 pos_it <- position_dodge(width = 0.6)
 ggplot(df_items, aes(x = mean, y = item, xmin = l95, xmax = u95, color = model)) +
@@ -361,9 +375,9 @@ ggplot(df_items, aes(x = mean, y = item, xmin = l95, xmax = u95, color = model))
 
 ### Why This Matters
 
-Parametric `brms` achieves interaction completeness only when every relevant higher-order term is specified explicitly. Stopping one interaction short (`brms (cov2)`, specifying `mode:Gender` without `btype:Gender`) spills male DIF onto unbiased `do:shout` items (`+0.328`, flagging `S3DoShout`) while detecting only `4/8` `do:curse/scold` items. Saturating the interactions by hand (`brms (cov2 full)`) removes that `do:shout` spillover (`-0.015`, flagging `8/8` `do:curse/scold` items), but assumes an analyst knows which 3-way terms to type in advance and constrains items within each cell to parallel constants.
+Parametric `brms` achieves interaction completeness only when every relevant higher-order term is specified explicitly. Stopping one interaction short (`brms (cov)`, specifying `mode:Gender` without `btype:Gender`) spills male DIF onto unbiased `do:shout` items (`+0.328`, flagging `S3DoShout`) while detecting only `4/8` `do:curse/scold` items. Saturating the interactions by hand (`brms (cov full)`) removes that `do:shout` spillover (`-0.015`, flagging `8/8` `do:curse/scold` items), but assumes an analyst knows which 3-way terms to type in advance and constrains items within each cell to parallel constants.
 
-Because interaction discovery is native to `bartisan`, a single formula keeps `do:shout` near zero (`+0.072`, `0/4` flagged), detects `6/8` `do:curse/scold` items (`+0.506` and `+0.633`), tracks `brms (cov2 full)` closely ($r = 0.963$, vs $r = 0.946$ with `cov2`), and recovers the `dif1` contrast (`+0.839` vs `+0.941`). This makes `bartisan` a natural exploratory DIF check for spotting omitted interactions or spillover before fitting a parsimonious confirmatory `brms` model.
+Because interaction discovery is native to `bartisan`, a single formula keeps `do:shout` near zero (`+0.072`, `0/4` flagged), detects `6/8` `do:curse/scold` items (`+0.506` and `+0.633`), tracks `brms (cov full)` closely ($r = 0.963$, vs $r = 0.946$ with `cov`), and recovers the `dif1` contrast (`+0.839` vs `+0.941`). This makes `bartisan` a natural exploratory DIF check for spotting omitted interactions or spillover before fitting a parsimonious confirmatory `brms` model.
 
 ## References
 
