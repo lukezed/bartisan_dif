@@ -15,11 +15,13 @@ execute:
 ```{r setup}
 #| echo: false
 library(ggplot2)
+library(patchwork)
 
 rds_path <- function(f) if (file.exists(f)) f else file.path("_dev", f)
 c1  <- readRDS(rds_path("case1-verbagg-mid-final.rds"))
 it1 <- readRDS(rds_path("verbagg-iter1-cache.rds"))
 vp  <- readRDS(rds_path("case1-verbagg-print.rds"))
+vm  <- readRDS(rds_path("case1-verbagg-micro.rds"))
 
 pal <- c("bartisan" = "#1B6CA8", "brms" = "#1B9E77", "glmer" = "#7570B3")
 ```
@@ -59,7 +61,7 @@ brm(y ~ Anger_z + male * mode * btype + male:situ + (1 | id) + (1 | item),
     data = va, family = bernoulli("logit"))
 ```
 
-- **Simplest `brms` DIF (`(1 + male | item)`):** Ignores item design features (`mode`, `btype`, `situ`) and respondent covariates (`Anger_z`), so it cannot borrow strength across bundles or detect `gender x covariate` moderation. On `VerbAgg`, it yields wider item uncertainty (`min SE = 0.255`), flags only `3/8` biased `do` + `{curse, scold}` items (`1/16` other), shrinks the Bürkner bundle contrast (`+0.658 [+0.353, +0.968]`), and aligns less closely with the oracle bundle structure ($r = 0.899$). (Similarly, unpooled frequentist `glmer(y ~ 0 + item + Anger_z + male:item + (1 | id), ...)` shares no information across items and gives `min SE = 0.286`.)
+- **Simplest `brms` DIF (`(1 + male | item)`):** Ignores item design features (`mode`, `btype`, `situ`) and respondent covariates (`Anger_z`), so it cannot borrow strength across bundles or detect `gender x covariate` moderation. On `VerbAgg`, it yields wider item uncertainty (`min SE = 0.255`), flags only `3/8` biased `do` + `{curse, scold}` items (`1/16` other), shrinks the Bürkner bundle contrast (`+0.658 [+0.353, +0.968]`), and aligns less closely with the oracle bundle structure ($r = 0.899$).
 - **Hand-coded 3-way `brms` DBF (`male * mode * btype + male:situ`):** Unless you already know what interaction works, you would almost never guess this 3-way formula up front, and even when you fit it, the pure 3-way terms cross zero, highlighting the overfitting risk of guessing interactions by hand:
 
 ```{r brms-3way-table}
@@ -131,7 +133,64 @@ Raw `coef()` returns a `4000 x 24` matrix of posterior draws of the **total gend
 knitr::kable(vp$raw_coef_head, digits = 3, row.names = FALSE)
 ```
 
-Plotting the median-centered `bartisan` draws directly by `mode` and `btype` reveals the DIF/DBF pattern before fitting any comparison model:
+### Micro Probability-Scale View (Bürkner, 2021, Fig. 7 Analogue)
+
+Bürkner (2021, Figure 7) visualizes expected endorsement probabilities $P(y = 1)$ via `brms::conditional_effects()` across respondent `Anger` and `mode x Gender`. In `bartisan`, the analogous probability-scale view comes directly from `partial_dependence()` over `Anger_z` and `male`, together with counterfactual response-scale predictions via `predict(..., type = "response", draws = TRUE)`:
+
+```{r}
+#| eval: false
+pd_anger <- partial_dependence(fit_va, ~ Anger_z + male,
+                               values = list(male = c(0, 1)), grid = 13L)
+p0 <- predict(fit_va, newdata = transform(va, male = 0), type = "response", draws = TRUE)
+p1 <- predict(fit_va, newdata = transform(va, male = 1), type = "response", draws = TRUE)
+```
+
+```{r plot-micro-prob}
+#| echo: false
+#| fig-width: 8.2
+#| fig-height: 3.8
+gen_pal <- c("Female" = "#A25050", "Male" = "#1B6CA8")
+ang_rug <- unique(VerbAgg[, c("id", "Anger")])
+
+p_ang <- ggplot(vm$pd_anger_gender,
+                aes(x = Anger, y = estimate, ymin = lower, ymax = upper,
+                    color = Gender, fill = Gender)) +
+  geom_ribbon(alpha = 0.16, color = NA) +
+  geom_line(linewidth = 0.9) +
+  geom_rug(data = ang_rug, aes(x = Anger), sides = "b", alpha = 0.25,
+           color = "grey45", inherit.aes = FALSE) +
+  scale_color_manual(values = gen_pal) +
+  scale_fill_manual(values = gen_pal) +
+  coord_cartesian(ylim = c(0.15, 0.80)) +
+  labs(
+    title = "Endorsement by Anger and Gender",
+    subtitle = "Parallel curves (tail rug shows sparse Anger > 30)",
+    x = "Trait Anger score", y = "Expected P(y = 1)", color = NULL, fill = NULL
+  ) +
+  theme_bw(base_size = 10.5)
+
+cell_prob <- transform(vm$prob_cell_gender, mode = factor(mode, levels = c("do", "want")))
+
+p_cell <- ggplot(cell_prob,
+                 aes(x = btype, y = estimate, ymin = lower, ymax = upper, color = Gender)) +
+  geom_pointrange(position = position_dodge(width = 0.45), size = 0.42, fatten = 2.2,
+                  show.legend = FALSE) +
+  facet_grid(. ~ mode) +
+  scale_color_manual(values = gen_pal) +
+  coord_cartesian(ylim = c(0.15, 0.80)) +
+  labs(
+    title = "Endorsement by Mode, Behavior, and Gender",
+    subtitle = "Crossover on do:curse/scold vs want:shout",
+    x = NULL, y = NULL, color = NULL
+  ) +
+  theme_bw(base_size = 10.5)
+
+(p_ang + p_cell) +
+  plot_layout(widths = c(1, 1.15), guides = "collect") &
+  theme(legend.position = "bottom")
+```
+
+Plotting the median-centered `bartisan` draws directly by `mode` and `btype` reveals the DIF/DBF pattern on the log-odds scale before fitting any comparison model:
 
 ```{r}
 #| eval: false
@@ -187,13 +246,11 @@ cell_order <- c("want:shout", "want:curse", "want:scold", "do:shout", "do:curse"
 meta <- c1$item_grid
 
 dbf_tab <- do.call(rbind, lapply(c1$cell_list, function(cl) {
-  idx <- meta$mode == cl$mode & meta$btype == cl$btype
-  gl_cell <- summ_ci(rowMeans(c1$mvn_gl[, idx, drop = FALSE]))
   data.frame(
-    Bundle   = paste0(cl$mode, ":", cl$btype),
-    bartisan = sprintf("%+.3f [%+.3f, %+.3f]", cl$BART_vc["mean"], cl$BART_vc["l95"], cl$BART_vc["u95"]),
-    brms     = sprintf("%+.3f [%+.3f, %+.3f]", cl$BRMS_ora["mean"], cl$BRMS_ora["l95"], cl$BRMS_ora["u95"]),
-    glmer    = sprintf("%+.3f [%+.3f, %+.3f]", gl_cell["mean"], gl_cell["l95"], gl_cell["u95"]),
+    Bundle     = paste0(cl$mode, ":", cl$btype),
+    `Mean DIF` = sprintf("%+.3f", cl$BART_vc["mean"]),
+    `95% CrI`  = sprintf("[%+.3f, %+.3f]", cl$BART_vc["l95"], cl$BART_vc["u95"]),
+    check.names = FALSE,
     stringsAsFactors = FALSE
   )
 }))
@@ -204,6 +261,8 @@ knitr::kable(dbf_tab, row.names = FALSE)
 Substantively, men more readily endorse **actually doing** cursing (`+0.51`) and scolding (`+0.63`), whereas women more readily endorse **wanting to shout** (`-0.65`). This recovers Bürkner's headline bundle contrast (`+0.84 [+0.54, +1.15]`) with zero hand-coded interactions, while confirming from the same fit that `Anger` does not moderate gender DIF (`0/24` items flagged at 95% CrI).
 
 ## 4. Comparing `bartisan`, `brms`, and `glmer`
+
+To benchmark these exploratory estimates against standard parametric alternatives, we compare `bartisan` side by side with the hand-coded 3-way `brms` model and an unpooled frequentist Rasch DIF model (`glmer(y ~ 0 + item + Anger_z + male:item + (1 | id), family = binomial())`):
 
 ```{r plot1-dbf}
 #| echo: false
@@ -286,3 +345,9 @@ ggplot(df_items, aes(x = mean, y = item, xmin = l95, xmax = u95, color = model))
 ### Why This Matters
 
 In applied DIF screening, you rarely know in advance which item facets or person covariates interact to produce bias. A single `bartisan` formula replaces guesswork with adaptive feature pooling, tightening item intervals relative to unpooled `glmer` (`min SE = 0.213` vs `0.286`) while matching the hand-coded `brms` oracle ($r = 0.963$) without forcing identical constants across items. Once `bartisan` surfaces candidate bundles or outliers, researchers can follow up with targeted confirmatory tests on independent items or splits without fishing through high-order parametric interactions.
+
+## References
+
+- Bates, D., Mächler, M., Bolker, B., & Walker, S. (2015). Fitting linear mixed-effects models using lme4. *Journal of Statistical Software*, *67*(1), 1–48. https://doi.org/10.18637/jss.v067.i01
+- Bürkner, P.-C. (2021). Bayesian item response modeling in R with brms and Stan. *Journal of Statistical Software*, *100*(5), 1–54. https://doi.org/10.18637/jss.v100.i05
+- Greifer, N. (n.d.). *bartisan: Generalized Bayesian Additive Regression Trees* (R package version 0.1.0). https://ngreifer.github.io/bartisan/
