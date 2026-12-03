@@ -1,0 +1,288 @@
+---
+title: "Exploratory Rasch DIF and DBF with bartisan"
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-depth: 2
+    fig-dpi: 150
+execute:
+  eval: true
+  warning: false
+  message: false
+---
+
+```{r setup}
+#| echo: false
+library(ggplot2)
+
+rds_path <- function(f) if (file.exists(f)) f else file.path("_dev", f)
+c1  <- readRDS(rds_path("case1-verbagg-mid-final.rds"))
+it1 <- readRDS(rds_path("verbagg-iter1-cache.rds"))
+vp  <- readRDS(rds_path("case1-verbagg-print.rds"))
+
+pal <- c("bartisan" = "#1B6CA8", "brms" = "#1B9E77", "glmer" = "#7570B3")
+```
+
+## 1. Why DIF Matters, and the Problem with Hand-Coding It
+
+Fair psychological and educational measurement requires that two respondents with the same underlying trait level have the same probability of endorsing an item, regardless of group membership. When an individual item violates that invariance across groups (such as men versus women), it exhibits Differential Item Functioning (DIF); when bias operates systematically across a group of items sharing design features, it forms Differential Bundle Functioning (DBF).
+
+We illustrate this on `lme4::VerbAgg`, which records 7,584 binary responses (`r2 == "Y"`) from 316 respondents across 24 verbal-aggression scenarios crossed by `mode` (`want`, `do`), `btype` (`curse`, `scold`, `shout`), and `situ` (`self`, `other`), together with respondent `Gender` and `Anger`:
+
+```{r data-setup}
+data("VerbAgg", package = "lme4")
+va <- VerbAgg
+va$y       <- as.numeric(va$r2 == "Y")
+va$male    <- as.numeric(va$Gender == "M")
+va$Anger_z <- as.numeric(scale(va$Anger))
+for (col in c("id", "item", "mode", "btype", "situ")) va[[col]] <- factor(va[[col]])
+
+item_grid <- unique(va[, c("item", "mode", "btype", "situ")])
+item_grid <- item_grid[order(item_grid$item), ]
+item_grid$id <- va$id[1L]; item_grid$Anger_z <- 0; item_grid$male <- 1
+
+knitr::kable(head(va[, c("id", "item", "mode", "btype", "situ", "male", "Anger_z", "y")], 4),
+             digits = 2, row.names = FALSE)
+```
+
+Following Bürkner (2021), testing DIF and DBF in a standard parametric `brms` model forces an awkward dilemma between a generic random-slope specification and a hand-coded 3-way formula:
+
+```{r}
+#| eval: false
+# Simplest brms DIF: random male slope per item (ignores item features & covariates)
+brm(y ~ Anger_z + male + (1 | id) + (1 + male | item),
+    data = va, family = bernoulli("logit"))
+
+# Hand-coded 3-way brms DBF: requires knowing the exact bundle interaction up front
+brm(y ~ Anger_z + male * mode * btype + male:situ + (1 | id) + (1 | item),
+    data = va, family = bernoulli("logit"))
+```
+
+- **Simplest `brms` DIF (`(1 + male | item)`):** Ignores item design features (`mode`, `btype`, `situ`) and respondent covariates (`Anger_z`), so it cannot borrow strength across bundles or detect `gender x covariate` moderation. On `VerbAgg`, it yields wider item uncertainty (`min SE = 0.255`), flags only `3/8` biased `do` + `{curse, scold}` items (`1/16` other), shrinks the Bürkner bundle contrast (`+0.658 [+0.353, +0.968]`), and aligns less closely with the oracle bundle structure ($r = 0.899$). (Similarly, unpooled frequentist `glmer(y ~ 0 + item + Anger_z + male:item + (1 | id), ...)` shares no information across items and gives `min SE = 0.286`.)
+- **Hand-coded 3-way `brms` DBF (`male * mode * btype + male:situ`):** Unless you already know what interaction works, you would almost never guess this 3-way formula up front, and even when you fit it, the pure 3-way terms cross zero, highlighting the overfitting risk of guessing interactions by hand:
+
+```{r brms-3way-table}
+#| echo: false
+fe_ora <- brms::fixef(it1$r_brms_ora$fit)
+tw <- fe_ora[c("male:modedo:btypescold", "male:modedo:btypeshout"), , drop = FALSE]
+tw_df <- data.frame(
+  Term = rownames(tw),
+  Estimate = tw[, "Estimate"],
+  Est.Error = tw[, "Est.Error"],
+  `95% CrI` = sprintf("[%+.3f, %+.3f]", tw[, "Q2.5"], tw[, "Q97.5"]),
+  check.names = FALSE
+)
+knitr::kable(tw_df, digits = 3, row.names = FALSE)
+```
+
+## 2. Exploratory DIF in One `bartisan` Formula
+
+In `bartisan`, the baseline forest $f_0$ handles item difficulties and covariates, while `vc(male, ..., center = "mid")` fits a separate `+-0.5` gender-slope forest without typing any interaction terms. Crossed random intercepts `(1 | id) + (1 | item)` absorb person ability and residual item difficulty:
+
+```{r}
+#| eval: false
+fit_va <- bartisan(
+  y ~ item + mode + btype + situ + Anger_z +
+    vc(male, ~ item + mode + btype + situ + Anger_z, center = "mid") +
+    (1 | id) + (1 | item),
+  data = va, family = binomial("logit"),
+  control = bartisan_control(chains = 4L, num_burn = 1000L, num_draws = 1000L,
+                             num_trees = 50L, gate = "smoothstep", categorical = "subset")
+)
+```
+
+```{r}
+#| eval: false
+fit_va
+```
+
+```{r print-fit-block}
+#| echo: false
+cat(vp$fit_print, sep = "\n")
+```
+
+```{r}
+#| eval: false
+summary(fit_va)
+```
+
+```{r print-summary-block}
+#| echo: false
+cat(vp$summary_print[1:7], sep = "\n")
+```
+
+The fitted object contains two 50-tree forests across 4 chains (4,000 posterior draws total); the person-ability SD is 1.37 logits and the residual item SD is 0.10 logits.
+
+## 3. Reading Out Item DIF and Bundle DBF
+
+We extract item-level gender effects on `item_grid` and center each draw at its 24-item median:
+
+```{r}
+#| eval: false
+dif_draws <- coef(fit_va, newdata = item_grid, draws = TRUE)[[1L]]
+dif_draws <- dif_draws - apply(dif_draws, 1L, median)
+```
+
+Raw `coef()` returns a `4000 x 24` matrix of posterior draws of the **total gender gap (`impact + DIF`)**. Because men score roughly `+0.30` logits higher overall on verbal aggression, subtracting each draw's row median removes overall group impact and isolates pure item bias relative to the typical item:
+
+```{r table-raw-vs-centered}
+#| echo: false
+knitr::kable(vp$raw_coef_head, digits = 3, row.names = FALSE)
+```
+
+Plotting the median-centered `bartisan` draws directly by `mode` and `btype` reveals the DIF/DBF pattern before fitting any comparison model:
+
+```{r}
+#| eval: false
+dif_sum <- transform(item_grid,
+  mean = colMeans(dif_draws),
+  l95  = apply(dif_draws, 2L, quantile, 0.025),
+  u95  = apply(dif_draws, 2L, quantile, 0.975),
+  mode = factor(mode, levels = c("do", "want")))
+ggplot(dif_sum, aes(x = mean, y = reorder(item, mean), xmin = l95, xmax = u95, color = btype)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey55") +
+  geom_pointrange(size = 0.4) + facet_grid(mode ~ ., scales = "free_y") + theme_bw()
+```
+
+```{r plot0-bartisan-only}
+#| echo: false
+#| fig-width: 7.5
+#| fig-height: 5.2
+dif_sum <- transform(
+  c1$item_grid,
+  mean = colMeans(c1$diag_m$draws),
+  l95  = apply(c1$diag_m$draws, 2L, quantile, 0.025),
+  u95  = apply(c1$diag_m$draws, 2L, quantile, 0.975),
+  mode = factor(mode, levels = c("do", "want"))
+)
+btype_pal <- c("curse" = "#D95F02", "scold" = "#1B6CA8", "shout" = "#1B9E77")
+
+ggplot(dif_sum, aes(x = mean, y = reorder(item, mean), xmin = l95, xmax = u95, color = btype)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey55") +
+  geom_pointrange(size = 0.38, fatten = 2.2) +
+  facet_grid(mode ~ ., scales = "free_y") +
+  scale_color_manual(values = btype_pal) +
+  labs(
+    title = "bartisan Item-Level Male DIF by Mode and Behavior Type",
+    subtitle = "95% posterior credible intervals after row-median centering (zero interactions typed)",
+    x = "Median-centered male DIF (log-odds)", y = NULL, color = "Behavior type"
+  ) +
+  theme_bw(base_size = 11) +
+  theme(
+    legend.position = "bottom",
+    axis.text.y = element_text(size = 8.5),
+    strip.text.y = element_text(angle = 0, face = "bold")
+  )
+```
+
+Averaging the median-centered posterior draws within each `mode x btype` combination produces the 6-cell DBF summary below:
+
+```{r table-dbf}
+#| echo: false
+summ_ci <- function(v) {
+  c(mean = mean(v), l95 = unname(quantile(v, 0.025)), u95 = unname(quantile(v, 0.975)))
+}
+cell_order <- c("want:shout", "want:curse", "want:scold", "do:shout", "do:curse", "do:scold")
+meta <- c1$item_grid
+
+dbf_tab <- do.call(rbind, lapply(c1$cell_list, function(cl) {
+  idx <- meta$mode == cl$mode & meta$btype == cl$btype
+  gl_cell <- summ_ci(rowMeans(c1$mvn_gl[, idx, drop = FALSE]))
+  data.frame(
+    Bundle   = paste0(cl$mode, ":", cl$btype),
+    bartisan = sprintf("%+.3f [%+.3f, %+.3f]", cl$BART_vc["mean"], cl$BART_vc["l95"], cl$BART_vc["u95"]),
+    brms     = sprintf("%+.3f [%+.3f, %+.3f]", cl$BRMS_ora["mean"], cl$BRMS_ora["l95"], cl$BRMS_ora["u95"]),
+    glmer    = sprintf("%+.3f [%+.3f, %+.3f]", gl_cell["mean"], gl_cell["l95"], gl_cell["u95"]),
+    stringsAsFactors = FALSE
+  )
+}))
+dbf_tab <- dbf_tab[match(cell_order, dbf_tab$Bundle), ]
+knitr::kable(dbf_tab, row.names = FALSE)
+```
+
+Substantively, men more readily endorse **actually doing** cursing (`+0.51`) and scolding (`+0.63`), whereas women more readily endorse **wanting to shout** (`-0.65`). This recovers Bürkner's headline bundle contrast (`+0.84 [+0.54, +1.15]`) with zero hand-coded interactions, while confirming from the same fit that `Anger` does not moderate gender DIF (`0/24` items flagged at 95% CrI).
+
+## 4. Comparing `bartisan`, `brms`, and `glmer`
+
+```{r plot1-dbf}
+#| echo: false
+#| fig-width: 7.5
+#| fig-height: 3.6
+dbf_df <- do.call(rbind, lapply(c1$cell_list, function(cl) {
+  idx <- meta$mode == cl$mode & meta$btype == cl$btype
+  gl_cell <- summ_ci(rowMeans(c1$mvn_gl[, idx, drop = FALSE]))
+  cell_lab <- paste0(cl$mode, ":", cl$btype)
+  rbind(
+    data.frame(cell = cell_lab, model = "bartisan",
+               mean = cl$BART_vc["mean"], l95 = cl$BART_vc["l95"], u95 = cl$BART_vc["u95"]),
+    data.frame(cell = cell_lab, model = "brms",
+               mean = cl$BRMS_ora["mean"], l95 = cl$BRMS_ora["l95"], u95 = cl$BRMS_ora["u95"]),
+    data.frame(cell = cell_lab, model = "glmer",
+               mean = gl_cell["mean"], l95 = gl_cell["l95"], u95 = gl_cell["u95"])
+  )
+}))
+dbf_df$cell  <- factor(dbf_df$cell, levels = cell_order)
+dbf_df$model <- factor(dbf_df$model, levels = c("bartisan", "brms", "glmer"))
+
+ggplot(dbf_df, aes(x = mean, y = cell, xmin = l95, xmax = u95, color = model)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey55") +
+  geom_pointrange(position = position_dodge(width = 0.55), size = 0.45) +
+  scale_color_manual(values = pal) +
+  labs(title = "6-Cell mode x btype DBF (95% CrI / CI)",
+       x = "Mean male DIF (log-odds)", y = NULL, color = NULL) +
+  theme_bw(base_size = 11) +
+  theme(legend.position = "bottom")
+```
+
+```{r plot2-items}
+#| echo: false
+#| fig-width: 8.0
+#| fig-height: 7.2
+summ_mat <- function(m, model_name) {
+  data.frame(
+    item  = as.character(meta$item),
+    cell  = paste0(meta$mode, ":", meta$btype),
+    situ  = as.character(meta$situ),
+    model = model_name,
+    mean  = colMeans(m),
+    l95   = apply(m, 2L, quantile, 0.025),
+    u95   = apply(m, 2L, quantile, 0.975),
+    stringsAsFactors = FALSE
+  )
+}
+
+df_items <- rbind(
+  summ_mat(c1$diag_m$draws, "bartisan"),
+  summ_mat(c1$brms_ora_draws, "brms"),
+  summ_mat(c1$mvn_gl, "glmer")
+)
+df_items$cell <- factor(df_items$cell, levels = rev(cell_order))
+ord_idx <- order(factor(paste0(meta$mode, ":", meta$btype), levels = cell_order),
+                 meta$situ, as.character(meta$item))
+df_items$item  <- factor(df_items$item, levels = as.character(meta$item[ord_idx]))
+df_items$model <- factor(df_items$model, levels = c("bartisan", "brms", "glmer"))
+
+r_bo <- cor(colMeans(c1$diag_m$draws), colMeans(c1$brms_ora_draws))
+
+ggplot(df_items, aes(x = mean, y = item, xmin = l95, xmax = u95, color = model)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey55") +
+  geom_pointrange(position = position_dodge(width = 0.65), size = 0.30, fatten = 2.0) +
+  facet_grid(cell ~ ., scales = "free_y", space = "free_y") +
+  scale_color_manual(values = pal) +
+  labs(
+    title = sprintf("24-Item Male DIF by Bundle (r = %.3f: bartisan vs brms)", r_bo),
+    subtitle = "bartisan min SE = 0.213 vs glmer min SE = 0.286; brms locks items flat per bundle",
+    x = "Median-centered male DIF (log-odds)", y = NULL, color = NULL
+  ) +
+  theme_bw(base_size = 10.5) +
+  theme(
+    legend.position = "bottom",
+    axis.text.y = element_text(size = 8.5),
+    strip.text.y = element_text(angle = 0, face = "bold")
+  )
+```
+
+### Why This Matters
+
+In applied DIF screening, you rarely know in advance which item facets or person covariates interact to produce bias. A single `bartisan` formula replaces guesswork with adaptive feature pooling, tightening item intervals relative to unpooled `glmer` (`min SE = 0.213` vs `0.286`) while matching the hand-coded `brms` oracle ($r = 0.963$) without forcing identical constants across items. Once `bartisan` surfaces candidate bundles or outliers, researchers can follow up with targeted confirmatory tests on independent items or splits without fishing through high-order parametric interactions.

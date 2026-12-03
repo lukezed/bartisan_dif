@@ -1,0 +1,30 @@
+# macOS
+.DS_Store
+
+# R session state
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+
+# Quarto / R Markdown generated files
+.quarto/
+*_cache/
+*_files/
+*.html
+!docs/index.html
+*.pdf
+*.docx
+
+# Fitted model objects and cached draws
+models/
+*.rds
+
+# Generated figures and blinded manuscript builds
+figure/*
+!figure/.gitkeep
+paper/blind/
+
+# Temporary files
+*.tmp
+*.log
